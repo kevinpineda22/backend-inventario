@@ -6,6 +6,14 @@ dotenv.config();
 // Configuracion de Supabase
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
 
+const filtrarPorGrupo = (query, grupo) => {
+  const grupoNormalizado = String(grupo).trim();
+
+  return /^\d+$/.test(grupoNormalizado)
+    ? query.ilike("grupo", `${grupoNormalizado} - %`)
+    : query.eq("grupo", grupoNormalizado);
+};
+
 // Endpoint para iniciar una zona en inventario_carnesYfruver
 export const iniciarZonaCarnesYFruver = async (req, res) => {
   try {
@@ -209,11 +217,13 @@ export const obtenerItemsPorGrupo = async (req, res) => {
 
   try {
     // Consultar la tabla maestro_items, añadiendo el filtro de activos
-    const { data, error } = await supabase
+    let query = supabase
       .from("maestro_items")
       .select("item_id, descripcion, grupo") // Seleccionar los campos necesarios
-      .eq("grupo", grupo)                   // Filtrar por la columna grupo
       .eq("is_active", true);               // <-- ¡FILTRO CLAVE! Solo trae los activos.
+
+    query = filtrarPorGrupo(query, grupo);
+    const { data, error } = await query;
 
     if (error) {
       // Si hay un error en la consulta, lo lanzamos para que el catch lo maneje
@@ -720,7 +730,7 @@ export const obtenerZonaActivaCarnes = async (req, res) => {
         bodega,
         descripcion_zona,
         estado,
-        creada_en
+        creada_en,
         inventario:inventario_carnesYfruver (categoria, tipo_inventario)
       `)
       .eq('operario_email', email)
@@ -907,6 +917,32 @@ export const crearInventarioCarnesYFruver = async (req, res) => {
       });
     }
 
+    let grupoQuery = supabase
+      .from("maestro_items")
+      .select("grupo")
+      .eq("is_active", true)
+      .limit(1);
+
+    grupoQuery = filtrarPorGrupo(grupoQuery, categoria);
+    const { data: gruposEncontrados, error: grupoError } = await grupoQuery;
+
+    if (grupoError) {
+      console.error("Error al validar la categoría en maestro_items:", grupoError);
+      return res.status(500).json({
+        success: false,
+        message: `Error al validar la categoría: ${grupoError.message}`,
+      });
+    }
+
+    if (!gruposEncontrados?.length) {
+      return res.status(400).json({
+        success: false,
+        message: `La categoría "${categoria}" no existe o no tiene productos activos.`,
+      });
+    }
+
+    const categoriaCanonica = gruposEncontrados[0].grupo;
+
     console.log("Intentando insertar inventario en Supabase...");
 
     // Insertar el nuevo inventario
@@ -916,7 +952,7 @@ export const crearInventarioCarnesYFruver = async (req, res) => {
         {
           tipo_inventario: tipo_inventario.toLowerCase(),
           fecha: parsedFecha.toISOString().split("T")[0], // Formato YYYY-MM-DD
-          categoria,
+          categoria: categoriaCanonica,
           estado: "activo", // Incluir explícitamente el estado
         },
       ])
@@ -936,7 +972,7 @@ export const crearInventarioCarnesYFruver = async (req, res) => {
     return res.status(200).json({
       success: true,
       data: data[0], // Devolver el registro completo, incluyendo id
-      message: `Inventario de tipo ${tipo_inventario} para la categoría ${categoria} creado correctamente.`,
+      message: `Inventario de tipo ${tipo_inventario} para la categoría ${categoriaCanonica} creado correctamente.`,
     });
   } catch (error) {
     console.error("Error interno del servidor:", error);
