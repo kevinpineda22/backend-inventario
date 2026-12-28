@@ -790,11 +790,14 @@ export const eliminarProductoCarnesYFruver = async (req, res) => {
   }
 };
 
-// Endpoint para actualizar el estado de un inventario
+// Endpoint para actualizar el estado de un inventario.
+// Si quedan zonas abiertas, desactivar responde 409 con `zonas_activas` (quién
+// las dejó abiertas y cuántos productos tienen). El admin confirma reenviando
+// sus ids en `cerrar_zonas`: se finalizan sin consecutivo y sin borrar registros.
 export const actualizarEstadoInventarioCarnesYFruver = async (req, res) => {
   try {
     const { id } = req.params;
-    const { estado } = req.body;
+    const { estado, cerrar_zonas } = req.body;
 
     if (!id || !estado || !['activo', 'inactivo'].includes(estado)) {
       return res.status(400).json({
@@ -824,7 +827,7 @@ export const actualizarEstadoInventarioCarnesYFruver = async (req, res) => {
     if (estado === 'inactivo') {
       const { data: zonasActivas, error: zonasError } = await supabase
         .from("inventario_activoCarnesYfruver")
-        .select("id, estado")
+        .select("id, operario_email, bodega, descripcion_zona")
         .eq("inventario_id", id)
         .eq("estado", "activa");
 
@@ -836,11 +839,46 @@ export const actualizarEstadoInventarioCarnesYFruver = async (req, res) => {
         });
       }
 
-      if (zonasActivas.length > 0) {
-        return res.status(400).json({
+      // Solo se cierran las zonas que el admin vio: si se abrió otra mientras
+      // confirmaba, se le vuelve a preguntar.
+      const confirmadas = new Set((Array.isArray(cerrar_zonas) ? cerrar_zonas : []).map(String));
+      const hayZonasSinConfirmar = zonasActivas.some((zona) => !confirmadas.has(String(zona.id)));
+
+      if (hayZonasSinConfirmar) {
+        const conteos = await Promise.all(
+          zonasActivas.map((zona) =>
+            supabase
+              .from("registro_carnesYfruver")
+              .select("id", { count: "exact", head: true })
+              .eq("id_zona", zona.id)
+          )
+        );
+        const operarios = [...new Set(zonasActivas.map((z) => z.operario_email || "sin usuario"))];
+        return res.status(409).json({
           success: false,
-          message: "No se puede desactivar el inventario porque tiene zonas activas en curso.",
+          message: `El inventario tiene zonas abiertas de: ${operarios.join(", ")}.`,
+          // `productos` en null = no se pudo contar; no debe mostrarse como cero.
+          zonas_activas: zonasActivas.map((zona, i) => ({
+            ...zona,
+            productos: conteos[i].error ? null : conteos[i].count,
+          })),
         });
+      }
+
+      if (zonasActivas.length > 0) {
+        const { error: cierreError } = await supabase
+          .from("inventario_activoCarnesYfruver")
+          .update({ estado: "finalizado", actualizada_en: new Date().toISOString() })
+          .in("id", zonasActivas.map((zona) => zona.id))
+          .eq("estado", "activa");
+
+        if (cierreError) {
+          console.log("Error al cerrar zonas activas:", cierreError);
+          return res.status(500).json({
+            success: false,
+            message: `Error al cerrar las zonas abiertas: ${cierreError.message}`,
+          });
+        }
       }
     }
 
