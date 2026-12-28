@@ -285,19 +285,34 @@ export const obtenerMaestroItemsPorGrupo = async (req, res) => {
 };
 
 
-// --- NUEVO Endpoint para obtener el estado actual de la DB ---
+// Supabase corta cada respuesta en un máximo de filas sin avisar. Se pide por
+// páginas hasta recibir una vacía, avanzando según lo que realmente llegó.
+const TAMANO_PAGINA = 5000;
+const obtenerActivos = async (tabla, columna) => {
+  const valores = [];
+  for (;;) {
+    const { data, error } = await supabase
+      .from(tabla)
+      .select(columna)
+      .eq('is_active', true)
+      .order(columna, { ascending: true })
+      .range(valores.length, valores.length + TAMANO_PAGINA - 1);
+    if (error) throw error;
+    if (data.length === 0) return valores;
+    for (const fila of data) valores.push(fila[columna]);
+  }
+};
+
+// --- Endpoint para obtener los items y códigos ACTIVOS de la DB ---
+// La carga de la maestra lo compara con el Excel para saber qué desactivar.
 export const getEstadoActualMaestra = async (req, res) => {
   try {
-    const { data: items, error: itemsError } = await supabase.from('maestro_items').select('item_id');
-    if (itemsError) throw itemsError;
+    const [itemIds, codigoBarras] = await Promise.all([
+      obtenerActivos('maestro_items', 'item_id'),
+      obtenerActivos('maestro_codigos', 'codigo_barras'),
+    ]);
 
-    const { data: codigos, error: codigosError } = await supabase.from('maestro_codigos').select('codigo_barras');
-    if (codigosError) throw codigosError;
-
-    res.json({
-      itemIds: items.map(i => i.item_id),
-      codigoBarras: codigos.map(c => c.codigo_barras),
-    });
+    res.json({ itemIds, codigoBarras });
   } catch (error) {
     res.status(500).json({ message: `Error obteniendo estado actual: ${error.message}` });
   }
